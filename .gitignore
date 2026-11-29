@@ -1,4 +1,5 @@
 /leek-stdx/unicode/scripts
+/.zig-cache-fast
 /.zig-cache
 /zig-out
 /zig-pkg
