@@ -1,40 +1,49 @@
 const std = @import("std");
-const builtin = @import("builtin");
 
-pub const TEXT_SIZE = 1024;
-const INTERNAL_SIZE = 128;
-
-const INTERNAL_SIZE_TYPE = u8;
-const TEXT_SIZE_TYPE = u16;
-
-const Leaf = struct {
-    text: [TEXT_SIZE]u8 = undefined,
-    size: TEXT_SIZE_TYPE = 0,
-};
-
-const Internal = struct {
-    children: [INTERNAL_SIZE]*Node = undefined,
-    size: INTERNAL_SIZE_TYPE = 0,
+const CHILDREN_SIZE = 4;
+const Piece = struct {
+    source: enum(u1) {
+        original,
+        additional,
+    } = .additional,
+    start: usize = 0,
+    end: usize = 0,
 };
 
 const Summary = struct {
-    line_count: usize = 0,
     byte_size: usize = 0,
 };
 
-const ESIZE = @sizeOf(INTERNAL_SIZE_TYPE) + @sizeOf(?*Node) + @sizeOf(Summary);
+const Internal = struct {
+    children: [CHILDREN_SIZE]*Node = undefined,
+    size: u8 = 0,
+};
 
 const Node = struct {
-    idx: INTERNAL_SIZE_TYPE = 0,
-    parent: ?*Node = null, // This will always be an internal, but we need the metadata
-    summary: Summary = .{},
+    parent: ?*Node = null,
+    sum: Summary = .{},
+    idx: usize = 0,
     node: union(enum) {
-        leaf: Leaf,
+        piece: Piece,
         internal: Internal,
     },
 
+    pub fn deinit(self: *Node, allocator: std.mem.Allocator) void {
+        switch (self.node) {
+            .internal => |*inter| {
+                for (inter.children[0..inter.size]) |child| {
+                    child.deinit(allocator);
+                }
+            },
+            else => {},
+        }
+        allocator.destroy(self);
+    }
+
     pub fn debugPrint(
         self: *const Node,
+        original: []const u8,
+        additional: []const u8,
         depth: usize,
         is_last: bool,
     ) void {
@@ -49,14 +58,21 @@ const Node = struct {
         }
 
         switch (self.node) {
-            .leaf => |leaf| {
+            .piece => |piece| {
+                const source = switch (piece.source) {
+                    .original => original,
+                    .additional => additional,
+                };
+
+                const text = source[piece.start..piece.end];
+
                 std.debug.print(
-                    "Leaf [{d}/{d}] bytes={d} lines={d} indx={d}\n",
+                    "Piece [source={s}] start={d} end={d} bytes={d} idx={d}\n",
                     .{
-                        leaf.size,
-                        TEXT_SIZE,
-                        self.summary.byte_size,
-                        self.summary.line_count,
+                        @tagName(piece.source),
+                        piece.start,
+                        piece.end,
+                        piece.end - piece.start,
                         self.idx,
                     },
                 );
@@ -65,19 +81,24 @@ const Node = struct {
                     std.debug.print("    ", .{});
                 }
 
-                std.debug.print("└── \"{s}\"\n", .{
-                    leaf.text[0..leaf.size],
-                });
+                std.debug.print("└── \"{s}\"\n", .{text});
             },
 
             .internal => |internal| {
                 std.debug.print(
-                    "Internal [{d}/{d}] bytes={d} lines={d} indx={d}, size={d}\n",
-                    .{ internal.size, INTERNAL_SIZE, self.summary.byte_size, self.summary.line_count, self.idx, internal.size },
+                    "Internal [{d}/{d}] bytes={d} idx={d}\n",
+                    .{
+                        internal.size,
+                        CHILDREN_SIZE,
+                        self.sum.byte_size,
+                        self.idx,
+                    },
                 );
 
                 for (internal.children[0..internal.size], 0..) |child, i| {
                     child.debugPrint(
+                        original,
+                        additional,
                         depth + 1,
                         i == internal.size - 1,
                     );
@@ -87,11 +108,62 @@ const Node = struct {
     }
 };
 
-pub const TBuffer = struct {
-    root: *Node,
-    allocnum: usize = 0,
+pub const Slice = struct {
+    start: usize,
+    end: usize,
+    pos: usize,
+    parent: *PieceTree,
 
-    pub fn init(allocator: std.mem.Allocator) !TBuffer {
+    pub fn nextChunk(self: *Slice) ?[]const u8 {
+        if (self.pos >= self.end) return null;
+
+        const info = self.parent.getChunkOf(self.pos);
+        const piece = info.piece;
+        const idx = piece.start+info.pos;
+
+        const size = @min(self.end - self.pos, piece.end - idx);
+        self.pos += size;
+
+        return if (piece.source == .original)
+            self.parent.original[idx .. idx + size]
+        else
+            self.parent.additional.items[idx .. idx + size];
+    }
+
+    pub fn toStr(self: *Slice, allocator: std.mem.Allocator) ![]u8 {
+        const saved_pos = self.pos;
+        defer self.pos = saved_pos;
+
+        self.pos = self.start;
+
+        const result = try allocator.alloc(u8, self.end - self.start);
+        errdefer allocator.free(result);
+
+        var offset: usize = 0;
+
+        while (self.nextChunk()) |chunk| {
+            @memcpy(result[offset..][0..chunk.len], chunk);
+            offset += chunk.len;
+        }
+
+        return result;
+    }
+};
+pub const PieceTree = struct {
+    allocator: std.mem.Allocator,
+    original: []const u8,
+    additional: std.ArrayList(u8),
+    root: *Node,
+    alloc: usize = 0,
+
+    pub fn init(allocator: std.mem.Allocator) !PieceTree {
+        return fromStr(allocator, "");
+    }
+
+    /// Creates a PieceTree from a string
+    /// The string is expected allocated from the provided allocator
+    /// The may not exist after an operation
+    pub fn fromStr(allocator: std.mem.Allocator, str: []const u8) !PieceTree {
         const root = try allocator.create(Node);
         root.* = .{
             .node = .{
@@ -99,263 +171,444 @@ pub const TBuffer = struct {
                     .size = 1,
                 },
             },
-        };
-
-        const leaf = try allocator.create(Node);
-        leaf.* = .{
-            .parent = root,
-            .node = .{
-                .leaf = .{},
+            .sum = .{
+                .byte_size = str.len,
             },
         };
 
-        root.node.internal.children[0] = leaf;
-        return .{ .root = root };
+        const piece = try allocator.create(Node);
+        piece.* = .{
+            .node = .{
+                .piece = .{
+                    .source = .original,
+                    .end = str.len,
+                },
+            },
+            .sum = .{
+                .byte_size = str.len,
+            },
+            .parent = root,
+        };
+
+        root.node.internal.children[0] = piece;
+        return .{
+            .allocator = allocator,
+            .original = str,
+            .additional = .empty,
+            .root = root,
+            .alloc = @sizeOf(Node) * 2,
+        };
     }
 
-    pub fn deinit(self: *TBuffer, allocator: std.mem.Allocator) void {
-        destroy_node(self.root, allocator);
+    pub fn deinit(self: *PieceTree) void {
+        self.root.deinit(self.allocator);
+        self.allocator.free(self.original);
+        self.additional.deinit(self.allocator);
     }
 
-    inline fn findLeaf(node: *Node, idx: usize, bytes: []const u8) struct { n: *Node, r: usize } {
-        var remaining = idx;
-        var cur = node;
+    pub inline fn len(self: *PieceTree) usize {
+        return self.root.sum.byte_size;
+    }
+
+    pub fn slice(self: *PieceTree, start: usize, end: usize) !Slice{
+        if (start > end) return error.InvalidRange;
+        if (start > self.root.sum.byte_size or end > self.root.sum.byte_size) return error.InvalidIndex;
+        return .{
+            .start = start,
+            .end = end,
+            .pos = start,
+            .parent = self,
+        };
+    }
+
+    pub fn getChunkOf(self: *PieceTree, pos: usize) struct{
+        piece: Piece,
+        pos: usize, 
+    }{
+        var cur = self.root;
+        var remaining = pos;
         while (true) {
             switch (cur.node) {
-                .leaf => break,
                 .internal => |*inter| {
-                    cur.summary.byte_size += bytes.len;
                     for (inter.children[0..inter.size]) |child| {
-                        if (child.summary.byte_size >= remaining) {
+                        if (child.sum.byte_size > remaining) {
                             cur = child;
                             break;
                         }
-                        remaining -= child.summary.byte_size;
+                        remaining -= child.sum.byte_size;
                     }
                 },
+                else => break,
             }
         }
-        return .{ .n = cur, .r = remaining };
-    }
-    pub fn insertBytes(self: *TBuffer, allocator: std.mem.Allocator, idx: usize, bytes: []const u8) !void {
-        const l = TBuffer.findLeaf(self.root, idx, bytes);
-        const cur = l.n;
-        const remaining = l.r;
-        const leaf: *Leaf = &cur.node.leaf;
-
-        const original_parent = cur.parent orelse unreachable;
-        if (leaf.size + bytes.len <= TEXT_SIZE) {
-            std.mem.copyBackwards(u8, leaf.text[remaining + bytes.len .. leaf.size + bytes.len], leaf.text[remaining..leaf.size]);
-            @memcpy(leaf.text[remaining .. remaining + bytes.len], bytes);
-            leaf.size += @intCast(bytes.len);
-            cur.summary.byte_size += bytes.len;
-        } else {
-            const parent = &original_parent.node.internal;
-            var post_text: [TEXT_SIZE]u8 = undefined;
-            const post_text_size: TEXT_SIZE_TYPE = leaf.size - @as(TEXT_SIZE_TYPE, @intCast(remaining));
-            @memcpy(post_text[0..post_text_size], leaf.text[remaining..leaf.size]);
-
-            const required_nodes = @divCeil(post_text_size + bytes.len, TEXT_SIZE);
-            leaf.size -= post_text_size;
-            cur.summary.byte_size -= post_text_size;
-            if (parent.size + required_nodes <= INTERNAL_SIZE) {
-                for (parent.children[cur.idx + 1 .. parent.size]) |child| {
-                    child.idx += @intCast(required_nodes);
-                }
-                std.mem.copyBackwards(*Node, parent.children[cur.idx + required_nodes + 1 .. parent.size + required_nodes], parent.children[cur.idx + 1 .. parent.size]);
-                if (required_nodes == 1) {
-                    const new = try allocator.create(Node);
-                    self.allocnum += @sizeOf(Node) - ESIZE;
-                    new.* = .{
-                        .node = .{ .leaf = .{
-                            .size = post_text_size + @as(TEXT_SIZE_TYPE, @intCast(bytes.len)),
-                        } },
-                        .idx = cur.idx + 1,
-                        .parent = original_parent,
-                        .summary = .{
-                            .byte_size = post_text_size + @as(TEXT_SIZE_TYPE, @intCast(bytes.len)),
-                        },
-                    };
-
-                    @memcpy(new.node.leaf.text[0..bytes.len], bytes);
-                    @memcpy(new.node.leaf.text[bytes.len .. bytes.len + post_text_size], post_text[0..post_text_size]);
-                    parent.children[cur.idx + 1] = new;
-                } else {
-                    const new = try allocator.create(Node);
-                    new.* = .{
-                        .node = .{ .leaf = .{
-                            .size = @intCast(bytes.len),
-                        } },
-                        .idx = cur.idx + 1,
-                        .parent = original_parent,
-                        .summary = .{
-                            .byte_size = @intCast(bytes.len),
-                        },
-                    };
-
-                    const post = try allocator.create(Node);
-                    post.* = .{
-                        .node = .{ .leaf = .{
-                            .size = post_text_size,
-                        } },
-                        .idx = cur.idx + 2,
-                        .parent = original_parent,
-                        .summary = .{
-                            .byte_size = post_text_size,
-                        },
-                    };
-                    self.allocnum += @sizeOf(Node) - ESIZE;
-                    self.allocnum += @sizeOf(Node) - ESIZE;
-
-                    @memcpy(new.node.leaf.text[0..bytes.len], bytes);
-                    @memcpy(post.node.leaf.text[0..post_text_size], post_text[0..post_text_size]);
-                    parent.children[cur.idx + 1] = new;
-                    parent.children[cur.idx + 2] = post;
-                }
-                parent.size += @intCast(required_nodes);
-            } else {
-                const node = try allocator.create(Node);
-                node.* = .{
-                    .node = .{ .internal = .{} },
-                    .parent = original_parent,
-                };
-                self.allocnum += @sizeOf(Node) - ESIZE;
-                const internal = &node.node.internal;
-                if (required_nodes == 1) {
-                    const new = try allocator.create(Node);
-                    new.* = .{
-                        .node = .{ .leaf = .{
-                            .size = post_text_size + @as(TEXT_SIZE_TYPE, @intCast(bytes.len)),
-                        } },
-                        .summary = .{
-                            .byte_size = post_text_size + @as(TEXT_SIZE_TYPE, @intCast(bytes.len)),
-                        },
-                    };
-                    self.allocnum += @sizeOf(Node) - ESIZE;
-
-                    @memcpy(new.node.leaf.text[0..bytes.len], bytes);
-                    @memcpy(new.node.leaf.text[bytes.len .. bytes.len + post_text_size], post_text[0..post_text_size]);
-                    const p = cur.idx;
-                    const c = parent.children[cur.idx];
-
-                    internal.children[0] = c;
-                    c.parent = node;
-                    c.idx = 0;
-
-                    internal.children[1] = new;
-                    new.parent = node;
-                    new.idx = 1;
-                    internal.size = 2;
-
-                    node.summary.byte_size = c.summary.byte_size + new.summary.byte_size;
-                    node.idx = p;
-                    parent.children[p] = node;
-                } else {
-                    const new = try allocator.create(Node);
-                    new.* = .{
-                        .node = .{ .leaf = .{
-                            .size = @intCast(bytes.len),
-                        } },
-                        .summary = .{
-                            .byte_size = @intCast(bytes.len),
-                        },
-                    };
-
-                    const post = try allocator.create(Node);
-                    post.* = .{
-                        .node = .{ .leaf = .{
-                            .size = post_text_size,
-                        } },
-                        .summary = .{
-                            .byte_size = post_text_size,
-                        },
-                    };
-                    self.allocnum += @sizeOf(Node) - ESIZE;
-                    self.allocnum += @sizeOf(Node) - ESIZE;
-
-                    @memcpy(new.node.leaf.text[0..bytes.len], bytes);
-                    @memcpy(post.node.leaf.text[0..post_text_size], post_text[0..post_text_size]);
-                    const p = cur.idx;
-                    const c = parent.children[cur.idx];
-
-                    internal.children[0] = c;
-                    c.parent = node;
-                    c.idx = 0;
-
-                    internal.children[1] = new;
-                    new.parent = node;
-                    new.idx = 1;
-
-                    internal.children[2] = post;
-                    post.parent = node;
-                    post.idx = 2;
-                    internal.size = 3;
-
-                    node.summary.byte_size = c.summary.byte_size + new.summary.byte_size + post.summary.byte_size;
-
-                    node.idx = p;
-                    parent.children[p] = node;
-                }
-            }
-        }
+        return .{
+            .pos = remaining,
+            .piece = cur.node.piece
+        };
     }
 
-    pub inline fn insertChar(self: *TBuffer, allocator: std.mem.Allocator, idx: usize, cp: u21) !void {
-        if (idx > self.root.summary.byte_size) return error.InvalidOffset;
-
-        var bytes: [4]u8 = undefined;
-        const len = try std.unicode.utf8Encode(cp, &bytes);
-        try self.insertBytes(allocator, idx, bytes[0..len]);
-    }
-
-    pub inline fn insertStr(self: *TBuffer, allocator: std.mem.Allocator, idx: usize, str: []const u8) !void {
-        if (idx > self.root.summary.byte_size) return error.InvalidOffset;
-
-        var view = (try std.unicode.Utf8View.init(str)).iterator();
-        var pos = idx;
-        while (view.nextCodepoint()) |cp| {
-            var bytes: [4]u8 = undefined;
-            const len = try std.unicode.utf8Encode(cp, &bytes);
-            try self.insertBytes(allocator, pos, bytes[0..len]);
-            pos += len;
-        }
-    }
-
-    pub fn nodePrint(node: *Node) void {
+    fn addto(additional: []const u8, original: []const u8, node: *Node, str: []u8, pos: *usize) void {
         switch (node.node) {
-            .leaf => |leaf| {
-                std.debug.print("{s}", .{leaf.text[0..leaf.size]});
-            },
-            .internal => |inter| {
-                for (inter.children[0..inter.size]) |child| {
-                    nodePrint(child);
-                }
-            },
-        }
-    }
-
-    fn destroy_node(self: *Node, allocator: std.mem.Allocator) void {
-        switch (self.node) {
-            .leaf => {},
             .internal => |*inter| {
                 for (inter.children[0..inter.size]) |child| {
-                    destroy_node(child, allocator);
+                    addto(additional, original, child, str, pos);
+                }
+            },
+            .piece => |*p| {
+                const size = (p.end - p.start);
+                switch (p.source) {
+                    .additional => @memcpy(str[pos.* .. pos.* + size], additional[p.start..p.end]),
+                    .original => @memcpy(str[pos.* .. pos.* + size], original[p.start..p.end]),
+                }
+                pos.* += size;
+            },
+        }
+    }
+
+    pub fn compactToOriginal(self: *PieceTree) !void {
+        var x: usize = 0;
+        const tmp_str = try self.allocator.alloc(u8, self.root.sum.byte_size);
+        addto(self.additional.items, self.original, self.root, tmp_str, &x);
+        self.root.deinit(self.allocator);
+        self.allocator.free(self.original);
+        self.additional.deinit(self.allocator);
+
+        const root = try self.allocator.create(Node);
+        root.* = .{
+            .node = .{
+                .internal = .{
+                    .size = 1,
+                },
+            },
+            .sum = .{
+                .byte_size = tmp_str.len,
+            },
+        };
+
+        const piece = try self.allocator.create(Node);
+        piece.* = .{
+            .node = .{
+                .piece = .{
+                    .source = .original,
+                    .end = tmp_str.len,
+                },
+            },
+            .sum = .{
+                .byte_size = tmp_str.len,
+            },
+            .parent = root,
+        };
+        root.node.internal.children[0] = piece;
+        self.root = root;
+        self.original = tmp_str;
+        self.additional = .empty;
+        self.alloc = @sizeOf(Node) * 2;
+    }
+
+    /// Splits an internal into two new internals!
+    fn splitNode(self: *PieceTree, node: *Node, at: u8) !void {
+        const internal = &node.node.internal;
+        const one = try self.allocator.create(Node);
+        one.* = .{
+            .node = .{
+                .internal = .{
+                    .size = at,
+                },
+            },
+            .idx = 0,
+            .parent = node,
+        };
+
+        const two = try self.allocator.create(Node);
+        two.* = .{
+            .node = .{
+                .internal = .{
+                    .size = internal.size - at,
+                },
+            },
+            .idx = 1,
+            .parent = node,
+        };
+
+        self.alloc += @sizeOf(Node) * 2;
+        @memcpy(one.node.internal.children[0..at], internal.children[0..at]);
+        @memcpy(two.node.internal.children[0 .. internal.size - at], internal.children[at..internal.size]);
+        internal.children[0] = one;
+        internal.children[1] = two;
+        for (one.node.internal.children[0..at], 0..at) |child, i| {
+            child.idx = i;
+            child.parent = one;
+            one.sum.byte_size += child.sum.byte_size;
+        }
+
+        for (two.node.internal.children[0 .. internal.size - at], 0..internal.size - at) |child, i| {
+            child.idx = i;
+            child.parent = two;
+            two.sum.byte_size += child.sum.byte_size;
+        }
+        internal.size = 2;
+    }
+    fn deleteNode(self: *PieceTree, node: *Node, start: usize, end: usize) !usize {
+        switch (node.node) {
+            .internal => |*inter| {
+                var total_removed: usize = 0;
+                var child_start: usize = 0;
+                var i: usize = 0;
+                while (i < inter.size) {
+                    const child = inter.children[i];
+                    const child_end = child_start + child.sum.byte_size;
+
+                    const overlap_start = @max(start, child_start);
+                    const overlap_end = @min(end, child_end);
+
+                    if (overlap_start < overlap_end) {
+                        const removed = try self.deleteNode(
+                            child,
+                            overlap_start - child_start,
+                            overlap_end - child_start,
+                        );
+
+                        total_removed += removed;
+                    }
+
+                    child_start = child_end;
+                    i += 1;
+                }
+                node.sum.byte_size -= total_removed;
+                return total_removed;
+            },
+
+            .piece => |*piece| {
+                const old_start = piece.start;
+                const old_end = piece.end;
+                const piece_len = old_end - old_start;
+
+                std.debug.assert(start <= end);
+                std.debug.assert(end <= piece_len);
+
+                if (start == end) return 0;
+
+                if (start == 0) {
+                    // Delete prefix (or entire piece).
+                    piece.start = old_start + end;
+                    node.sum.byte_size = piece_len - end;
+                } else if (end == piece_len) {
+                    // Delete suffix.
+                    piece.end = old_start + start;
+                    node.sum.byte_size = start;
+                } else {
+                    // Delete middle: preserve prefix and suffix.
+                    var p = node.parent orelse unreachable;
+                    var parent = &p.node.internal;
+
+                    if (parent.size + 1 > CHILDREN_SIZE) {
+                        try self.splitNode(p, @divTrunc(parent.size, 2));
+                        p = node.parent orelse unreachable;
+                        parent = &p.node.internal;
+                        p.sum.byte_size -= end-start;
+                    }
+
+                    std.mem.copyBackwards(
+                        *Node,
+                        parent.children[node.idx + 2 .. parent.size + 1],
+                        parent.children[node.idx + 1 .. parent.size],
+                    );
+
+                    for (parent.children[node.idx + 2 .. parent.size + 1], node.idx + 2..) |child, i| {
+                        child.idx = @intCast(i);
+                    }
+
+                    const new = try self.allocator.create(Node);
+                    new.* = .{
+                        .node = .{
+                            .piece = .{
+                                .source = piece.source,
+                                .start = old_start + end,
+                                .end = old_end,
+                            },
+                            },
+                        .sum = .{
+                            .byte_size = piece_len - end,
+                        },
+                        .idx = node.idx + 1,
+                        .parent = p,
+                    };
+
+                    piece.end = old_start + start;
+                    node.sum.byte_size = start;
+
+                    self.alloc += @sizeOf(Node);
+                    parent.children[node.idx + 1] = new;
+                    parent.size += 1;
+                }
+
+                return end - start;
+            },}
+    }
+
+    pub fn delete(self: *PieceTree, start: usize, end: usize) !void {
+        if (start > end) return error.InvalidRange;
+        if (start > self.root.sum.byte_size or end > self.root.sum.byte_size) return error.InvalidIndex;
+        _ = try self.deleteNode(self.root, start, end);
+        const MIN_THRESHOLD: usize = 1024 * 1024;
+        const RATIO: f64 = 0.05;
+
+        const overhead = self.alloc + self.additional.capacity;
+        const document_size = self.root.sum.byte_size;
+        const threshold = @max(
+            MIN_THRESHOLD,
+            @as(usize, @intFromFloat(
+                @as(f64, @floatFromInt(document_size)) * RATIO,
+            )),
+        );
+
+        if (overhead >= threshold) try self.compactToOriginal();
+    }
+
+    pub fn insert(self: *PieceTree, idx: usize, str: []const u8) !void {
+        if (idx > self.root.sum.byte_size) return error.InvalidIndex;
+        var cur = self.root;
+        var remaining = idx;
+        while (true) {
+            switch (cur.node) {
+                .internal => |*inter| {
+                    cur.sum.byte_size += str.len;
+                    for (inter.children[0..inter.size]) |child| {
+                        if (child.sum.byte_size >= remaining) {
+                            cur = child;
+                            break;
+                        }
+                        remaining -= child.sum.byte_size;
+                    }
+                },
+                else => break,
+            }
+        }
+        const start = self.additional.items.len;
+        try self.additional.appendSlice(self.allocator, str);
+        const end = self.additional.items.len;
+
+        const piece = &cur.node.piece;
+        var p = cur.parent orelse unreachable;
+        var parent = &p.node.internal;
+        p.sum.byte_size -= str.len;
+
+        if (remaining == 0) {
+            if (parent.size + 1 > CHILDREN_SIZE) {
+                p.sum.byte_size += str.len;
+                try self.splitNode(p, @divTrunc(parent.size, 2));
+                p = cur.parent orelse unreachable;
+                parent = &p.node.internal;
+            }
+            std.mem.copyBackwards(*Node, parent.children[cur.idx + 2 .. parent.size + 1], parent.children[cur.idx + 1 .. parent.size]);
+            for (parent.children[cur.idx + 2 .. parent.size + 1], cur.idx + 2..) |child, i| {
+                child.idx = @intCast(i);
+            }
+            const new = try self.allocator.create(Node);
+            new.* = .{ .node = .{ .piece = .{
+                .source = .additional,
+                .start = start,
+                .end = end,
+            } }, .sum = .{ .byte_size = str.len }, .idx = cur.idx, .parent = p };
+            self.alloc += @sizeOf(Node);
+            parent.children[cur.idx] = new;
+            parent.children[cur.idx + 1] = cur;
+            cur.idx += 1;
+            parent.size += 1;
+        } else if (remaining + piece.start == piece.end) {
+            if (parent.size + 1 > CHILDREN_SIZE) {
+                p.sum.byte_size += str.len;
+                try self.splitNode(p, @divTrunc(parent.size, 2));
+                p = cur.parent orelse unreachable;
+                parent = &p.node.internal;
+            }
+            std.mem.copyBackwards(*Node, parent.children[cur.idx + 2 .. parent.size + 1], parent.children[cur.idx + 1 .. parent.size]);
+            for (parent.children[cur.idx + 2 .. parent.size + 1], cur.idx + 2..) |child, i| {
+                child.idx = @intCast(i);
+            }
+            const new = try self.allocator.create(Node);
+            self.alloc += @sizeOf(Node);
+            new.* = .{ .node = .{ .piece = .{
+                .source = .additional,
+                .start = start,
+                .end = end,
+            } }, .sum = .{ .byte_size = str.len }, .idx = cur.idx + 1, .parent = p };
+            parent.children[cur.idx + 1] = new;
+            parent.size += 1;
+        } else {
+            if (parent.size + 2 > CHILDREN_SIZE) {
+                p.sum.byte_size += str.len;
+                try self.splitNode(p, @divTrunc(parent.size, 2));
+                p = cur.parent orelse unreachable;
+                parent = &p.node.internal;
+            }
+            std.mem.copyBackwards(*Node, parent.children[cur.idx + 3 .. parent.size + 2], parent.children[cur.idx + 1 .. parent.size]);
+            for (parent.children[cur.idx + 3 .. parent.size + 2], cur.idx + 3..) |child, i| {
+                child.idx = @intCast(i);
+            }
+            const new = try self.allocator.create(Node);
+            const post = try self.allocator.create(Node);
+            post.* = cur.*;
+            post.idx += 2;
+            post.node.piece.start = piece.start + remaining;
+            piece.end = piece.start + remaining;
+
+            cur.sum.byte_size = piece.end - piece.start;
+            post.sum.byte_size = post.node.piece.end - post.node.piece.start;
+            new.* = .{ .node = .{ .piece = .{
+                .source = .additional,
+                .start = start,
+                .end = end,
+            } }, .sum = .{ .byte_size = str.len }, .idx = cur.idx + 1, .parent = p };
+            self.alloc += @sizeOf(Node) * 2;
+            parent.children[cur.idx + 1] = new;
+            parent.children[cur.idx + 2] = post;
+            parent.size += 2;
+        }
+        p.sum.byte_size += str.len;
+        const MIN_THRESHOLD: usize = 1024 * 1024;
+        const RATIO: f64 = 0.05;
+
+        const overhead = self.alloc + self.additional.capacity;
+        const document_size = self.root.sum.byte_size;
+        const threshold = @max(
+            MIN_THRESHOLD,
+            @as(usize, @intFromFloat(
+                @as(f64, @floatFromInt(document_size)) * RATIO,
+            )),
+        );
+
+        if (overhead >= threshold) try self.compactToOriginal();
+    }
+
+    pub fn toString(self: *PieceTree) ![]const u8{
+        var x: usize = 0;
+        const tmp_str = try self.allocator.alloc(u8, self.root.sum.byte_size);
+        addto(self.additional.items, self.original, self.root, tmp_str, &x);
+        return tmp_str;
+    }
+
+    pub fn printStr(self: *PieceTree, node: *Node) void {
+        switch (node.node) {
+            .internal => |*inter| {
+                for (inter.children[0..inter.size]) |child| {
+                    self.printStr(child);
+                }
+            },
+            .piece => |*p| {
+                switch (p.source) {
+                    .additional => {
+                        std.debug.print("{s}", .{self.additional.items[p.start..p.end]});
+                    },
+                    .original => {
+                        std.debug.print("{s}", .{self.original[p.start..p.end]});
+                    },
                 }
             },
         }
-        allocator.destroy(self);
+    }
+
+    pub fn debugPrint(self: *PieceTree) void {
+        self.root.debugPrint(self.original, self.additional.items, 0, false);
     }
 };
-
-// test "General Test"{
-//     const allocator = std.testing.allocator;
-//     var tree: TBuffer = try .init(allocator);
-//     defer tree.deinit(allocator);
-
-//     for(0..1000)|_|{
-//         try tree.insertStr(allocator, 0, "abcdabcdabcd");
-//         try tree.insertChar(allocator, tree.root.summary.byte_size, '\u{1F600}');
-//     }
-//     tree.root.debugPrint(0, false);
-//     TBuffer.nodePrint(tree.root);
-// }
