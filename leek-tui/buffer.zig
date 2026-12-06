@@ -51,31 +51,22 @@ pub const Cell = struct {
     ///Allocator must be used in Buffer, and in previous setSymbol calls
     pub fn setSymbol(self: *Cell, sym: []const u8, allocator: std.mem.Allocator) *Cell {
         // Maybe change this to an error later on but for now, die!
-        if (self.symbol) |sy| allocator.free(sy);
+        if (self.symbol) |sy| {
+            if(std.mem.eql(u8, sym, sy)) return self;
+            allocator.free(sy);
+        }
         self.symbol = allocator.dupe(u8, sym) catch null;
         return self;
     }
 
     ///Allocator must be used in Buffer, and in previous setSymbol calls
     pub fn setSymbolFromChar(self: *Cell, ch: u21, allocator: std.mem.Allocator) *Cell {
-        if (self.symbol) |sy| allocator.free(sy);
-
-        const result = allocator.alloc(u8, 4) catch {
+        var buf: [4]u8 = undefined;
+        const len = std.unicode.utf8Encode(ch, &buf) catch {
             self.symbol = null;
             return self;
         };
-
-        const len = std.unicode.utf8Encode(ch, result) catch {
-            allocator.free(result);
-            self.symbol = null;
-            return self;
-        };
-        self.symbol = allocator.realloc(result, len) catch {
-            allocator.free(result);
-            self.symbol = null;
-            return self;
-        };
-        return self;
+        return self.setSymbol(buf[0..len], allocator);
     }
 
     pub fn deinit(self: *Cell, allocator: std.mem.Allocator) void {

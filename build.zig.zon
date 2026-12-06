@@ -5,8 +5,8 @@
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .termy = .{
-            .url = "git+https://github.com/NoTimeDev/termy-zig.git#cb7641c36dff8b39f5493ce84e2f52e5b5cab767",
-            .hash = "termy-2.0.0--x1xy8bqAQD8j2T0QxEBgpNvzb0aWu6szfKNAxWff5ff",
+            .url = "https://github.com/NoTimeDev/termy-zig/archive/refs/tags/v1.0.0.tar.gz",
+            .hash = "termy-1.0.0--x1xy-XsAQAkOdQi5mA6b7hKweyenZdlr63LHO_7cHO-",
         },
     },
     .paths = .{

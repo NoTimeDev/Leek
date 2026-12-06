@@ -2,6 +2,7 @@ const segmentation = @import("segmentation.zig");
 const table = @import("table.zig");
 const std = @import("std");
 
+/// Determines the width of a grapheme string
 pub fn graphemeStrWidth(str: []const u8, comptime cjk: bool) !usize {
     var total: usize = 0;
     var iter: segmentation.GraphemeIterator = .init(str);
@@ -11,6 +12,7 @@ pub fn graphemeStrWidth(str: []const u8, comptime cjk: bool) !usize {
     return total;
 }
 
+/// Determines the width of a grapheme
 pub fn graphemeWidth(grapheme: []const u8, comptime cjk: bool) !u2 {
     var iter: std.unicode.Utf8Iterator = (try std.unicode.Utf8View.init(grapheme)).iterator();
     while (iter.nextCodepoint()) |cp| {

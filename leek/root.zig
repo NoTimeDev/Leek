@@ -9,4 +9,4 @@ pub var dbg: if (builtin.mode == .debug) std.heap.SafeAllocator else void = if (
 pub var allocator = if (builtin.mode == .debug)
     dbg.allocator()
 else
-    std.heap.smp_allocator;
+    if(builtin.link_libc) std.heap.c_allocator else std.heap.smp_allocator;

@@ -137,6 +137,7 @@ pub const Tui = struct {
         const cur = &self.buffer[self.curbuffer];
         var diffs = try cur.diffs(self.allocator, &self.buffer[~self.curbuffer]);
         const writer = self.tty.writer();
+
         stdx.err = "Failed to draw contents";
         var fg: termy.Style.Color = .Reset;
         var bg: termy.Style.Color = .Reset;
