@@ -21,10 +21,11 @@ const App = struct {
         self.running = true;
         self.compositor = try .init(leek.allocator, .fromTui(self.tui.size), .{
             .width = 1,
-            .height = 1, 
+            .height = 1,
         });
         try self.compositor.horizontalSplit(0);
         try self.compositor.verticalSplit(1);
+        try self.compositor.horizontalSplit(2);
     }
 
     pub fn deinit(self: *App) void {
@@ -34,7 +35,6 @@ const App = struct {
 
     pub fn update(self: *App, event: ?leek.termy.event.Event) !void {
         if (event) |ev| {
-            std.debug.print("{any}", .{ev});
             switch (ev) {
                 .Key => |key| {
                     switch (key.code) {
@@ -53,7 +53,7 @@ const App = struct {
     }
 
     pub fn render(self: *App) !void {
-        for(try self.compositor.getRects())|rect|{
+        for (try self.compositor.getRects()) |rect| {
             const block: tui.widget.Block = .{
                 .style = .Rounded,
                 .bg = .{ .Rgb = .{
@@ -71,10 +71,16 @@ const App = struct {
 
     pub fn run(self: *App) !void {
         while (self.running) {
-            if (self.input.poll(.fromMilliseconds(0)) catch |err| { stdx.err = "Failed to poll event"; return err; }){
-                const ev  = self.input.read() catch |err| { stdx.err = "Failed to read event"; return err; };
+            if (self.input.poll(.fromMilliseconds(0)) catch |err| {
+                stdx.err = "Failed to poll event";
+                return err;
+            }) {
+                const ev = self.input.read() catch |err| {
+                    stdx.err = "Failed to read event";
+                    return err;
+                };
                 try self.update(ev);
-            }else{
+            } else {
                 try self.update(null);
             }
             try self.render();

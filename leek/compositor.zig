@@ -3,13 +3,13 @@ const leek = @import("leek");
 const stdx = leek.stdx;
 const tui = leek.tui;
 
-pub const Rect = struct{
+pub const Rect = struct {
     x: u16 = 0,
     y: u16 = 0,
     width: u16 = 0,
     height: u16 = 0,
 
-    pub inline fn fromTui(rect: tui.Rect) Rect{
+    pub inline fn fromTui(rect: tui.Rect) Rect {
         return .{
             .width = rect.width,
             .height = rect.height,
@@ -17,8 +17,8 @@ pub const Rect = struct{
             .y = rect.y,
         };
     }
-    
-    pub inline fn toTui(rect: Rect) tui.Rect{
+
+    pub inline fn toTui(rect: Rect) tui.Rect {
         return .{
             .width = rect.width,
             .height = rect.height,
@@ -45,40 +45,36 @@ pub const Pane = struct {
     } = .Tiled,
 };
 
-pub const Layout = union(enum){
-    horizontal: struct{
+pub const Layout = union(enum) {
+    horizontal: struct {
         top: *Layout,
         bottom: *Layout,
     },
-    vertical: struct {
-        left: *Layout,
-        right: *Layout
-    },
+    vertical: struct { left: *Layout, right: *Layout },
     pane: Pane,
 
-    pub fn deinit(self: *Layout, allocator: std.mem.Allocator) void{
-        switch (self.*){
-            .horizontal => |h|{
+    pub fn deinit(self: *Layout, allocator: std.mem.Allocator) void {
+        switch (self.*) {
+            .horizontal => |h| {
                 h.top.deinit(allocator);
                 h.bottom.deinit(allocator);
             },
-            .vertical => |v|{
+            .vertical => |v| {
                 v.left.deinit(allocator);
                 v.right.deinit(allocator);
             },
-            else => {}
+            else => {},
         }
         allocator.destroy(self);
     }
-
 };
 
 /// Decides the order in which things should be rendered
-/// Manages panes 
+/// Manages panes
 pub const Compositor = struct {
     allocator: std.mem.Allocator,
     root: *Layout,
-    
+
     hidden: std.ArrayList(Rect) = .empty,
     floating: std.ArrayList(Rect) = .empty,
     tiled: std.ArrayList(Rect),
@@ -88,20 +84,16 @@ pub const Compositor = struct {
     min: Rect,
     ids: usize,
 
-    pub fn init(allocator: std.mem.Allocator, size: Rect, min: Rect) !Compositor{
+    pub fn init(allocator: std.mem.Allocator, size: Rect, min: Rect) !Compositor {
         const r = try allocator.create(Layout);
-        r.* = .{ .pane = .{
-            .idx = 0,
-            .id = 0,
-            .rect = size
-        }};
-        
-        if(min.height > size.height or min.width > size.width) return error.PaneSmallerThanMinimum;
+        r.* = .{ .pane = .{ .idx = 0, .id = 0, .rect = size } };
+
+        if (min.height > size.height or min.width > size.width) return error.PaneSmallerThanMinimum;
         var a = std.ArrayList(Rect).empty;
         try a.append(allocator, r.pane.rect);
         return .{
             .allocator = allocator,
-            .root = r, 
+            .root = r,
             .size = size,
             .min = min,
             .ids = 0,
@@ -109,47 +101,47 @@ pub const Compositor = struct {
         };
     }
 
-    pub fn horizontalSplit(self: *Compositor, id: usize) !void{
-        if(!try self.splitHorizontal(self.root, id)){
+    pub fn horizontalSplit(self: *Compositor, id: usize) !void {
+        if (!try self.splitHorizontal(self.root, id)) {
             return error.NoSuchFrame;
         }
     }
-    
-    pub fn verticalSplit(self: *Compositor, id: usize) !void{
-        if(!try self.splitVertical(self.root, id)){
+
+    pub fn verticalSplit(self: *Compositor, id: usize) !void {
+        if (!try self.splitVertical(self.root, id)) {
             return error.NoSuchFrame;
         }
     }
-    
-    fn splitVertical(self: *Compositor, layout: *Layout, id: usize) !bool{
+
+    fn splitVertical(self: *Compositor, layout: *Layout, id: usize) !bool {
         switch (layout.*) {
-            .horizontal => |h|{
-                if(try self.splitVertical(h.top, id)) return true;
+            .horizontal => |h| {
+                if (try self.splitVertical(h.top, id)) return true;
                 return self.splitVertical(h.bottom, id);
             },
-            .vertical => |v|{
-                if(try self.splitVertical(v.left, id)) return true;
+            .vertical => |v| {
+                if (try self.splitVertical(v.left, id)) return true;
                 return self.splitVertical(v.right, id);
             },
-            .pane => |p|{
-                if(p.state != .Tiled) return error.NonTiledPane;
+            .pane => |p| {
+                if (p.state != .Tiled) return error.NonTiledPane;
 
-                if(p.id != id) return false;
+                if (p.id != id) return false;
                 const left_width = @divTrunc(p.rect.width, 2);
-                
+
                 const left = try self.allocator.create(Layout);
                 const right = try self.allocator.create(Layout);
 
                 left.* = layout.*;
                 right.* = layout.*;
-                if(left_width < self.min.width or left.pane.rect.width-left_width < self.min.width) return error.PaneSmallerThanMinimum;
+                if (left_width < self.min.width or left.pane.rect.width - left_width < self.min.width) return error.PaneSmallerThanMinimum;
 
-                self.ids+=1;
+                self.ids += 1;
                 right.pane.id = self.ids;
                 right.pane.idx = self.tiled.items.len;
-                
-                right.pane.rect.x+=left_width;
-                right.pane.rect.width = left.pane.rect.width-left_width;
+
+                right.pane.rect.x += left_width;
+                right.pane.rect.width = left.pane.rect.width - left_width;
 
                 left.pane.rect.width = left_width;
                 try self.tiled.append(self.allocator, right.pane.rect);
@@ -160,38 +152,38 @@ pub const Compositor = struct {
                     .right = right,
                 } };
                 return true;
-            }
+            },
         }
     }
-    fn splitHorizontal(self: *Compositor, layout: *Layout, id: usize) !bool{
+    fn splitHorizontal(self: *Compositor, layout: *Layout, id: usize) !bool {
         switch (layout.*) {
-            .horizontal => |h|{
-                if(try self.splitHorizontal(h.top, id)) return true;
+            .horizontal => |h| {
+                if (try self.splitHorizontal(h.top, id)) return true;
                 return self.splitHorizontal(h.bottom, id);
             },
-            .vertical => |v|{
-                if(try self.splitHorizontal(v.left, id)) return true;
+            .vertical => |v| {
+                if (try self.splitHorizontal(v.left, id)) return true;
                 return self.splitHorizontal(v.right, id);
             },
-            .pane => |p|{
-                if(p.state != .Tiled) return error.NonTiledPane;
+            .pane => |p| {
+                if (p.state != .Tiled) return error.NonTiledPane;
 
-                if(p.id != id) return false;
+                if (p.id != id) return false;
                 const top_height = @divTrunc(p.rect.height, 2);
-                
+
                 const top = try self.allocator.create(Layout);
                 const bottom = try self.allocator.create(Layout);
 
                 top.* = layout.*;
                 bottom.* = layout.*;
-                if(top_height < self.min.height or top.pane.rect.height-top_height < self.min.height) return error.PaneSmallerThanMinimum;
+                if (top_height < self.min.height or top.pane.rect.height - top_height < self.min.height) return error.PaneSmallerThanMinimum;
 
-                self.ids+=1;
+                self.ids += 1;
                 bottom.pane.id = self.ids;
                 bottom.pane.idx = self.tiled.items.len;
-                
-                bottom.pane.rect.y+=top_height;
-                bottom.pane.rect.height = top.pane.rect.height-top_height;
+
+                bottom.pane.rect.y += top_height;
+                bottom.pane.rect.height = top.pane.rect.height - top_height;
 
                 top.pane.rect.height = top_height;
                 try self.tiled.append(self.allocator, bottom.pane.rect);
@@ -202,7 +194,7 @@ pub const Compositor = struct {
                     .bottom = bottom,
                 } };
                 return true;
-            }
+            },
         }
     }
 
@@ -214,12 +206,11 @@ pub const Compositor = struct {
         self.panes.deinit(self.allocator);
     }
 
-    pub fn get(self: *Compositor, id: usize) !Rect{
-        if(self.root.find(id))|p| return p
-        else return error.NoSuchPane;
+    pub fn get(self: *Compositor, id: usize) !Rect {
+        if (self.root.find(id)) |p| return p else return error.NoSuchPane;
     }
 
-    pub fn getRects(self: *Compositor) ![]Rect{
+    pub fn getRects(self: *Compositor) ![]Rect {
         self.panes.clearRetainingCapacity();
         try self.panes.appendSlice(self.allocator, self.tiled.items);
         try self.panes.appendSlice(self.allocator, self.floating.items);

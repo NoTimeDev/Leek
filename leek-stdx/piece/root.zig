@@ -132,7 +132,7 @@ pub const Slice = struct {
             self.parent.additional.items[idx .. idx + size];
     }
 
-    /// Turns a slice into an owned string 
+    /// Turns a slice into an owned string
     pub fn toStr(self: *const Slice, allocator: std.mem.Allocator) ![]u8 {
         var save = self.*;
         save.pos = self.start;
@@ -166,7 +166,7 @@ pub const PieceTree = struct {
     }
 
     /// Creates a PieceTree from a string
-    /// The string will now be owned by the PieceTree 
+    /// The string will now be owned by the PieceTree
     pub fn fromStr(allocator: std.mem.Allocator, str: []const u8) !PieceTree {
         const root = try allocator.create(Node);
         root.* = .{
@@ -214,18 +214,18 @@ pub const PieceTree = struct {
         self.lines.deinit(self.allocator);
     }
 
-    /// Returns the byte length of the string 
+    /// Returns the byte length of the string
     pub inline fn len(self: *PieceTree) usize {
         return self.root.sum.byte_size;
     }
 
-    /// Turns a line into a byte index 
+    /// Turns a line into a byte index
     pub inline fn lineToIdx(self: *PieceTree, line: usize) !usize {
         if (line > self.lines.items.len) return error.InvalidLine;
         return self.lines.items[line];
     }
 
-    /// Finds what line an index is in 
+    /// Finds what line an index is in
     pub fn idxToLine(self: *PieceTree, idx: usize) !usize {
         if (idx > self.root.sum.byte_size) return error.InvalidIndex;
         var lo: usize = 0;
@@ -242,7 +242,7 @@ pub const PieceTree = struct {
         return self.lines.items[lo - 1];
     }
 
-    /// Creates a slice from two points in the string 
+    /// Creates a slice from two points in the string
     pub fn slice(self: *PieceTree, start: usize, end: usize) !Slice {
         if (start > end) return error.InvalidRange;
         if (start > self.root.sum.byte_size or end > self.root.sum.byte_size) return error.InvalidIndex;
@@ -277,7 +277,7 @@ pub const PieceTree = struct {
         }
         return .{ .pos = remaining, .piece = cur.node.piece };
     }
-   
+
     /// Compacts the tree into one piece
     pub fn compactToOriginal(self: *PieceTree) !void {
         var x: usize = 0;

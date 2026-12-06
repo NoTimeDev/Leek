@@ -168,10 +168,7 @@ pub const Tui = struct {
                 mod = d.cell.mod;
             }
             if (d.continuation) continue;
-            if (d.cell.symbol) |sym|
-                try writer.writeAll(sym)
-            else
-                try writer.writeAll(" ");
+            try writer.writeAll(d.cell.symbol.slice());
         }
         try self.style.setUnderlineColor(.Reset);
         try self.style.setForegroundColor(.Reset);

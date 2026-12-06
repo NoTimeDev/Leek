@@ -35,6 +35,8 @@ pub fn graphemeWidth(grapheme: []const u8, comptime cjk: bool) !u2 {
 ///
 /// Note: It is always better to use `graphemeWidth` unless you NEED the width of a codepoint
 pub fn codePointWidth(cp: u21, comptime cjk: bool) u2 {
+    if (cp >= 0x20 and cp < 0x7f) return 1;
+
     if ((cp >= 0x0000 and cp <= 0x001F) or (cp >= 0x007F and cp <= 0x009F)) {
         return 0;
     } else if ((cp >= 0x1160 and cp <= 0x11FF) or (cp >= 0x2060 and cp <= 0x206F) or

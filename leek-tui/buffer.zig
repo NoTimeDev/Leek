@@ -17,9 +17,58 @@ pub const Modifier = packed struct(u16) {
     _: u7 = 0,
 };
 
+pub const CompactStr = extern struct {
+    data: extern union {
+        ptr: [*]const u8,
+        inline_bytes: [8]u8,
+    },
+    size: usize,
+    pub fn stack(sym: []const u8) CompactStr {
+        var str: CompactStr = undefined;
+        str.size = sym.len;
+        @memcpy(str.data.inline_bytes[0..sym.len], sym);
+        return str;
+    }
+
+    pub fn heap(sym: []const u8, allocator: std.mem.Allocator) !CompactStr {
+        const copy = try allocator.dupe(u8, sym);
+        return .{
+            .data = .{
+                .ptr = copy.ptr,
+            },
+            .size = sym.len,
+        };
+    }
+
+    pub fn init(sym: []const u8, allocator: std.mem.Allocator) !CompactStr {
+        if (sym.len <= 8) {
+            return stack(sym);
+        }
+        return heap(sym, allocator);
+    }
+
+    pub fn deinit(self: *CompactStr, allocator: std.mem.Allocator) void {
+        if (self.size > 8) {
+            allocator.free(self.data.ptr[0..self.size]);
+        }
+    }
+
+    pub fn slice(self: *const CompactStr) []const u8 {
+        if (self.size > 8) {
+            return self.data.ptr[0..self.size];
+        }
+        return self.data.inline_bytes[0..self.size];
+    }
+};
+
+comptime {
+    std.debug.assert(@sizeOf(CompactStr) == @sizeOf([]const u8));
+}
+
 pub const Cell = struct {
     /// A grapheme cluster
-    symbol: ?[]const u8,
+    symbol: CompactStr,
+    width: u2,
     bg: termy.Style.Color,
     fg: termy.Style.Color,
     uc: termy.Style.Color,
@@ -27,7 +76,8 @@ pub const Cell = struct {
 
     pub fn empty() Cell {
         return .{
-            .symbol = null,
+            .symbol = .stack(" "),
+            .width = 1,
             .bg = .Reset,
             .fg = .Reset,
             .uc = .Reset,
@@ -36,10 +86,7 @@ pub const Cell = struct {
     }
 
     pub fn eq(self: *const Cell, other: *const Cell) bool {
-        return (if (self.symbol) |a|
-            if (other.symbol) |b| std.mem.eql(u8, a, b) else false
-        else
-            other.symbol == null) and
+        return std.mem.eql(u8, self.symbol.slice(), other.symbol.slice()) and
             std.meta.eql(self.bg, other.bg) and
             std.meta.eql(self.fg, other.fg) and
             std.meta.eql(self.uc, other.uc) and
@@ -50,12 +97,11 @@ pub const Cell = struct {
 
     ///Allocator must be used in Buffer, and in previous setSymbol calls
     pub fn setSymbol(self: *Cell, sym: []const u8, allocator: std.mem.Allocator) *Cell {
-        // Maybe change this to an error later on but for now, die!
-        if (self.symbol) |sy| {
-            if(std.mem.eql(u8, sym, sy)) return self;
-            allocator.free(sy);
+        if (!std.mem.eql(u8, self.symbol.slice(), sym)) {
+            self.symbol.deinit(allocator);
+            self.symbol = CompactStr.init(sym, allocator) catch CompactStr.stack(" ");
+            self.width = width.graphemeWidth(sym, false) catch 1;
         }
-        self.symbol = allocator.dupe(u8, sym) catch null;
         return self;
     }
 
@@ -63,15 +109,15 @@ pub const Cell = struct {
     pub fn setSymbolFromChar(self: *Cell, ch: u21, allocator: std.mem.Allocator) *Cell {
         var buf: [4]u8 = undefined;
         const len = std.unicode.utf8Encode(ch, &buf) catch {
-            self.symbol = null;
+            self.symbol.deinit(allocator);
+            self.symbol = .stack(" ");
             return self;
         };
         return self.setSymbol(buf[0..len], allocator);
     }
 
     pub fn deinit(self: *Cell, allocator: std.mem.Allocator) void {
-        if (self.symbol) |sym|
-            allocator.free(sym);
+        self.symbol.deinit(allocator);
     }
 
     pub fn setBg(self: *Cell, bg: termy.Style.Color) *Cell {
@@ -116,7 +162,7 @@ pub const Buffer = struct {
     /// clears a buffer
     pub inline fn clear(self: *Buffer) void {
         for (self.cells.items) |*cell| {
-            if (cell.symbol) |sym| self.allocator.free(sym);
+            cell.symbol.deinit(self.allocator);
             cell.* = .empty();
         }
     }
@@ -162,8 +208,10 @@ pub const Buffer = struct {
             const prev = &other.cells.items[idx];
 
             stdx.err = "Failed to get grapheme size";
-            const cw = if (cur.symbol) |sym| try width.graphemeWidth(sym, false) else 1;
-            const pw = if (prev.symbol) |sym| try width.graphemeWidth(sym, false) else 1;
+            const cs = cur.symbol.slice();
+
+            const cw = cur.width;
+            const pw = prev.width;
             stdx.err = null;
 
             const is_continuation = continuation > 0;
@@ -185,7 +233,7 @@ pub const Buffer = struct {
                 continuation -= 1;
             }
 
-            if (cur.symbol != null and cw > 1) {
+            if (!std.mem.eql(u8, cs, " ") and cw > 1) {
                 continuation = cw - 1;
             }
 
