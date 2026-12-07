@@ -26,6 +26,11 @@ pub const Rect = struct {
             .y = rect.y,
         };
     }
+
+    pub inline fn contains(self: *const Rect, x: u16, y: u16) bool {
+        return x >= self.x and x < self.x + self.width and
+            y >= self.y and y < self.y + self.height;
+    }
 };
 
 pub const Pane = struct {
@@ -53,6 +58,25 @@ pub const Layout = union(enum) {
     vertical: struct { left: *Layout, right: *Layout },
     pane: Pane,
 
+    pub fn find(self: *Layout, x: u16, y: u16) usize{
+        const MAX = std.math.maxInt(u64);
+        switch (self.*) {
+            .horizontal => |h|{
+                const b = h.bottom.find(x, y);
+                if(b != MAX) return b;
+                return h.top.find(x, y);
+            },
+            .vertical => |v|{
+                const b = v.left.find(x, y);
+                if(b != MAX) return b;
+                return v.right.find(x, y);
+            },
+            .pane => |p|{
+                if(p.rect.contains(x, y)) return p.id;
+                return MAX;
+            }
+        }
+    }
     pub fn deinit(self: *Layout, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .horizontal => |h| {
@@ -99,6 +123,11 @@ pub const Compositor = struct {
             .ids = 0,
             .tiled = a,
         };
+    }
+
+    pub fn find(self: *Compositor, x: u16, y: u16) !usize{
+        if(!self.size.contains(x, y)) return error.NoSuchPosition;
+        return self.root.find(x, y);
     }
 
     pub fn horizontalSplit(self: *Compositor, id: usize) !void {

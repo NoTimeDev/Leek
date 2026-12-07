@@ -133,7 +133,7 @@ pub const Tui = struct {
         }
     }
 
-    pub fn draw(self: *Tui) !void {
+    pub fn draw(self: *Tui, cursor: struct{x: u16, y: u16}) !void {
         const cur = &self.buffer[self.curbuffer];
         var diffs = try cur.diffs(self.allocator, &self.buffer[~self.curbuffer]);
         const writer = self.tty.writer();
@@ -175,6 +175,9 @@ pub const Tui = struct {
         try self.style.setBackgroundColor(.Reset);
         try self.diff_mod(.{}, mod);
 
+        if (lastpos == null or lastpos.?.y != cursor.y or lastpos.?.x != cursor.x - 1) {
+            try self.cursor.moveTo(cursor.x, cursor.y);
+        }
         try writer.flush();
         stdx.err = null;
 
